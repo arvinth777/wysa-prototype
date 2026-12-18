@@ -2,7 +2,7 @@
 
 **A small prototype for coaching someone’s thinking without a direct conversation.**
 
-[Try the live demo](https://wysa-mirror.vercel.app/) · [Read the one-page write-up](WRITEUP.md)
+[Try the live demo](https://wysa-mirror.vercel.app/) · [Watch the demo](demo/mirror-walkthrough.mp4) · [Read the one-page write-up](WRITEUP.md)
 
 Mirror lets a coach design a practice exercise. A learner works through it independently, reflects on their first answer, and chooses what the coach can see. The app is a prototype for Wysa’s “Coaching without a conversation” prompt—not a clinical product or a validated assessment.
 
