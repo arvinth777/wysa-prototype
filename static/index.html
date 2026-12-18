@@ -1,66 +1,21 @@
-<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Mirror: coaching without a conversation</title>
-<style>
- body{font:16px/1.5 system-ui,sans-serif;max-width:680px;margin:2rem auto;padding:0 1rem;color:#1d2433}
- h1{font-size:1.5rem;margin-bottom:.2rem} .sub{color:#5b6579;margin-top:0}
- .card{border:1px solid #d9deea;border-radius:10px;padding:1rem 1.2rem;margin:1rem 0}
- label{display:block;margin:.6rem 0 .2rem;font-weight:600} select,textarea,button{font:inherit;width:100%;padding:.5rem;border-radius:8px;border:1px solid #b9c1d3}
- textarea{min-height:140px} button{background:#2b4bff;color:#fff;border:0;margin-top:.8rem;cursor:pointer} button:disabled{opacity:.5}
- .tag{display:inline-block;background:#eef1fb;border-radius:6px;padding:.1rem .5rem;font-size:.85rem}
- .ok{color:#0a7d3b}.miss{color:#a33}.bar{display:flex;gap:.4rem;margin:.4rem 0} .dot{flex:1;height:8px;border-radius:4px;background:#dfe4f1}.dot.on{background:#2b4bff}
- code{background:#eef1fb;padding:.1rem .3rem;border-radius:4px;word-break:break-all}
-</style></head><body>
-<h1>Mirror</h1><p class="sub">A coaches B. They never talk. The layer between them keeps A's intent intact.</p>
-<div id="app"></div>
-<script>
-const $=(t,props={},...kids)=>{const e=document.createElement(t);Object.assign(e,props);kids.flat().forEach(k=>e.append(k));return e};
-const api=(p,body)=>fetch(p,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{}).then(r=>r.json());
-const app=document.getElementById('app'), q=new URLSearchParams(location.search);
-const set=(...n)=>{app.replaceChildren(...n)};
-
-async function home(){
-  const o=await api('/api/options');
-  const skill=$('select'), nudge=$('select');
-  Object.entries(o.skills).forEach(([k,v])=>skill.append($('option',{value:k,textContent:v})));
-  Object.entries(o.nudges).forEach(([k,v])=>nudge.append($('option',{value:k,textContent:v})));
-  const intent=$('textarea',{placeholder:'Optional: describe the thinking habit you want to support. This note stays in the coach view.',maxLength:500});
-  const preview=$('div',{className:'card'}), out=$('div'), go=$('button',{textContent:'Create a coaching path'});
-  const updatePreview=()=>preview.textContent='Practice preview: '+nudge.options[nudge.selectedIndex].textContent+' The learner will first complete an unprompted baseline, then practise with this prompt, then try a new scenario without a hint.';
-  nudge.onchange=updatePreview; updatePreview();
-  go.onclick=async()=>{const r=await api('/api/pairings',{skill:skill.value,nudge:nudge.value,intent:intent.value});
-    out.replaceChildren($('p',{},'Share this with the learner (B): ',$('code',{textContent:location.origin+r.learner_url})),
-      $('p',{},'Your own dashboard (A): ',$('a',{href:r.coach_url,textContent:location.origin+r.coach_url})))};
-  set($('div',{className:'card'},$('h3',{textContent:'You are the coach (A)'}),
-    $('label',{textContent:'Thinking skill to sharpen'}),skill,
-    $('label',{textContent:'Your private coaching intent (optional)'}),intent,
-    $('p',{textContent:'Your note is for your reference only. Select the skill and practice prompt below to translate your intent; the note is not analyzed or sent to the learner.'}),
-    $('label',{textContent:'Choose a practice prompt'}),nudge,preview,go,out));
-}
-
-async function learner(id){
-  const v=await api('/api/learner/'+id);
-  if(v.error) return set($('p',{textContent:'Path not found.'}));
-  if(v.done) return set($('div',{className:'card'},$('h3',{textContent:'All three rounds done'}),$('p',{textContent:'Your coach will see how your reasoning changed. Nothing was said directly to them.'})));
-  const ta=$('textarea',{placeholder:'Write your reasoning in a few sentences.',maxLength:5000}), res=$('div');
-  const btn=$('button',{textContent:'Submit answer'});
-  btn.onclick=async()=>{if(!ta.value.trim()){res.textContent='Please enter an answer first.';return}btn.disabled=true;const r=await api(`/api/learner/${id}/answer`,{answer:ta.value});
-    res.replaceChildren($('p',{},'Score: ',$('b',{textContent:`${r.score}/${r.out_of}`})),
-      ...(r.feedback.length?[$('p',{textContent:'To try next time:'}),$('ul',{},r.feedback.map(f=>$('li',{textContent:f})))]:[$('p',{className:'ok',textContent:'All signals present.'})]),
-      $('button',{textContent:r.done?'Finish':'Next round',onclick:()=>learner(id)}))};
-  set($('div',{className:'card'},$('span',{className:'tag',textContent:v.skill}),$('span',{className:'tag',textContent:`Round ${v.attempts_done+1} of 3 (${v.stage})`}),
-    $('p',{textContent:v.scenario}),$('p',{textContent:'Your coach can see your scores, criteria and a short excerpt of each answer. Anyone with your learner link can submit answers; only share it with someone you trust. Avoid sensitive information.'}),$('ol',{},v.prompts.map(p=>$('li',{textContent:p}))),ta,btn,res));
-}
-
-async function coach(id){
-  const v=await api('/api/coach/'+id);
-  if(v.error) return set($('p',{textContent:'Path not found.'}));
-  const dots=['baseline','practice','transfer'].map(s=>{const a=v.attempts.find(x=>x.stage===s);return $('div',{},$('small',{textContent:s+(a?` — ${a.score}/3`:' — not yet')}),
-    $('div',{className:'bar'},[1,2,3].map(i=>$('div',{className:'dot'+(a&&a.score>=i?' on':'')}))),
-    a?$('div',{},a.criteria.map(c=>$('div',{className:c.met?'ok':'miss',textContent:(c.met?'✓ ':'✗ ')+c.criterion})),$('small',{textContent:'Excerpt: '+a.excerpt})):'')});
-  set($('div',{className:'card'},$('span',{className:'tag',textContent:v.skill}),$('p',{textContent:'Private coaching intent: '+(v.intent || 'Not provided')}),$('p',{},'Practice prompt: ',$('i',{textContent:v.nudge})),dots,
-    $('h3',{textContent:'Verdict: '+v.verdict}),$('small',{textContent:v.note}),
-    $('p',{},$('button',{textContent:'Refresh',onclick:()=>coach(id)}))));
-}
-q.get('learner')?learner(q.get('learner')):q.get('coach')?coach(q.get('coach')):home();
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Mirror — thoughtful coaching</title>
+<style>body{font:16px/1.55 system-ui,sans-serif;background:#f4f6fb;color:#172037;max-width:760px;margin:2rem auto;padding:0 1rem}h1{margin-bottom:0}.sub,small{color:#57647b}.card{background:white;border:1px solid #d8e0ed;border-radius:14px;padding:1.25rem;margin:1rem 0;box-shadow:0 3px 14px #1720370a}label{display:block;font-weight:650;margin:1rem 0 .3rem}textarea,select,button{box-sizing:border-box;font:inherit;width:100%;padding:.7rem;border-radius:8px;border:1px solid #bcc8d9}textarea{min-height:95px}button{background:#3152d5;color:white;border:0;margin:.8rem 0;cursor:pointer}button:disabled{opacity:.5}.muted{font-size:.9rem;color:#526076}.error{color:#ac2525}code{word-break:break-all}.badge{background:#eaf0ff;padding:.2rem .6rem;border-radius:7px}.line{border-top:1px solid #e1e6ef;margin:1rem 0}a{color:#2548bf}</style></head><body><h1>Mirror</h1><p class="sub">A thoughtful nudge, without a conversation.</p><main id="app"></main><script>
+const $=(t,p={},...k)=>{let e=document.createElement(t);Object.assign(e,p);k.flat().forEach(x=>e.append(x));return e}, app=document.querySelector('#app'),q=new URLSearchParams(location.search);
+const set=(...n)=>app.replaceChildren(...n), card=(...n)=>$('section',{className:'card'},...n), label=t=>$('label',{textContent:t});
+async function api(path,body){const r=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});const d=await r.json();if(!r.ok)throw Error(d.error||'Something went wrong.');return d}
+function error(el,e){el.textContent=e.message;el.className='error'}
+async function home(){const o=await api('/api/options'),skill=$('select'),nudge=$('select');Object.entries(o.skills).forEach(([k,v])=>skill.append($('option',{value:k,textContent:v})));Object.entries(o.nudges).forEach(([k,v])=>nudge.append($('option',{value:k,textContent:v})));
+const intent=$('textarea',{placeholder:'e.g. Help the learner test assumptions before making a recommendation.',maxLength:1000}),criteria=$('textarea',{placeholder:'e.g. Identify evidence, name an assumption, and describe a useful test.',maxLength:1000}),scenario=$('textarea',{placeholder:'Describe a realistic practice situation for the learner.',maxLength:1000}),preview=$('div',{className:'card'}),out=$('div'),go=$('button',{textContent:'Create coaching path'});
+function update(){preview.replaceChildren($('h3',{textContent:'Preview what the learner will see'}),$('p',{textContent:'Skill: '+skill.selectedOptions[0].textContent}),$('p',{textContent:'Practice situation: '+(scenario.value||'Your practice scenario will appear here.')}),$('p',{textContent:'What to consider: '+(criteria.value||'Your success criteria will appear here.')}),$('p',{textContent:'Fallback reflection: '+nudge.selectedOptions[0].textContent}),$('small',{textContent:'The private goal is not shown to the learner. The selected skill and your criteria guide the exercise; the goal itself is not interpreted by AI.'}))} [skill,nudge,criteria,scenario].forEach(e=>e.addEventListener('input',update));update();
+go.onclick=async()=>{try{go.disabled=true;let r=await api('/api/pairings',{skill:skill.value,nudge:nudge.value,intent:intent.value,criteria:criteria.value,scenario:scenario.value});out.replaceChildren($('p',{textContent:'Share this learner link privately:'}),$('code',{textContent:location.origin+r.learner_url}),$('p',{textContent:'Keep your coach dashboard link private:'}),$('a',{href:r.coach_url,textContent:location.origin+r.coach_url}));}catch(e){error(out,e);go.disabled=false}};
+set(card($('h2',{textContent:'Design a coaching path'}),$('p',{textContent:'Choose a thinking habit and create a practice situation. The learner works independently; there is no direct chat.'}),label('Thinking skill'),skill,label('Private coaching goal'),intent,label('Practice scenario'),scenario,label('What should a strong answer consider?'),criteria,label('Fallback reflection question'),nudge,preview,$('p',{className:'muted',textContent:'Baseline and two later independent exercises use predefined scenarios for the chosen skill. Do not enter sensitive information.'}),go,out))}
+async function learner(id){let v;try{v=await api('/api/learner/'+id)}catch(e){return set(card($('p',{textContent:e.message})))}let shared=$('select');[['none','Share nothing'],['signals','Share detected reasoning signals'],['excerpts','Share signals and short answer excerpts']].forEach(([k,t])=>shared.append($('option',{value:k,textContent:t,selected:v.sharing===k})));let status=$('p',{className:'muted',textContent:'Your selection applies to all rounds and can be changed later.'});shared.onchange=async()=>{try{await api(`/api/learner/${id}/sharing`,{sharing:shared.value});status.textContent='Sharing choice saved.'}catch(e){error(status,e)}};
+const privacy=card($('h3',{textContent:'You control what the coach sees'}),$('p',{textContent:'The coach does not see your answers unless you choose to share excerpts. Signals are automatic text-pattern guesses, not grades. Anyone with your learner link can answer or change sharing. Avoid sensitive information.'}),label('Share with coach'),shared,status);
+const names={baseline:'Baseline · independent',practice:'Practice · first draft',revise:'Practice · reflect and revise',transfer1:'Independent exercise 1',transfer2:'Independent exercise 2'};if(v.done){return set(privacy,card($('h2',{textContent:'You completed the path'}),$('p',{textContent:'Your answers remain available on this learner link. You can change your sharing choice above.'}),...v.history.map(r=>$('p',{textContent:names[r.step]+': '+r.answer}))))}
+const response=$('textarea',{placeholder:'Explain your reasoning in a few sentences.',maxLength:5000,value:v.step==='revise'?v.draft:''}),out=$('p'),submit=$('button',{textContent:v.step==='practice'?'Reflect on this draft':v.step==='revise'?'Save revised answer':'Submit answer'});submit.onclick=async()=>{try{submit.disabled=true;await api(`/api/learner/${id}/answer`,{answer:response.value});await learner(id)}catch(e){error(out,e);submit.disabled=false}};
+set(privacy,card($('span',{className:'badge',textContent:names[v.step]}),$('h2',{textContent:v.scenario}),$('p',{className:'muted',textContent:v.step==='baseline'||v.step.startsWith('transfer')?'Independent exercise: answer without a hint.':'Practice: consider the coach’s criteria and revise your thinking.'}),...(v.step==='practice'||v.step==='revise'?[$('p',{textContent:'Consider: '+v.criteria})]:[]),...(v.reflection?[$('p',{textContent:'Reflection: '+v.reflection}),$('small',{textContent:'This question is selected using simple text-pattern signals and may miss your reasoning.'})]:[]),label(v.step==='revise'?'Your revised answer':'Your answer'),response,submit,out))}
+async function coach(id){let v;try{v=await api('/api/coach/'+id)}catch(e){return set(card($('p',{textContent:e.message})))}const names={baseline:'Baseline (independent)',revise:'Practice revision',transfer1:'Independent exercise 1',transfer2:'Independent exercise 2'},items=v.responses.map(r=>{const select=$('select');[['uncertain','Not sure'],['agree','Agree with the signals'],['disagree','Disagree with the signals']].forEach(([k,t])=>select.append($('option',{value:k,textContent:t,selected:r.review?.decision===k})));const note=$('textarea',{placeholder:'Private review note (not sent to the learner)',value:r.review?.note||'',maxLength:1000}),msg=$('p'),save=$('button',{textContent:'Save private review'});save.onclick=async()=>{try{await api(`/api/coach/${id}/review`,{step:r.step,decision:select.value,note:note.value});msg.textContent='Review saved privately.'}catch(e){error(msg,e)}};return card($('h3',{textContent:names[r.step]}),...(r.draft_excerpt?[$('p',{textContent:'First draft excerpt: '+r.draft_excerpt})]:[]),...(r.excerpt?[$('p',{textContent:'Answer excerpt: '+r.excerpt})]:[]),$('ul',{},r.signals.map(x=>$('li',{textContent:(x.met?'Detected: ':'Not detected: ')+x.criterion}))),label('Your assessment of these signals'),select,label('Private note'),note,save,msg)});
+const probes=v.responses.filter(r=>['baseline','transfer1','transfer2'].includes(r.step)); const progress=probes.length ? probes.map(r=>names[r.step]+': '+r.signals.filter(x=>x.met).length+'/'+r.signals.length+' signals detected').join(' · ') : 'No independent results shared yet.';
+set(card($('h2',{textContent:'Coach dashboard'}),$('p',{textContent:'Independent exercises: '+progress}),$('p',{textContent:'Goal: '+v.intent}),$('p',{textContent:'Practice scenario: '+v.scenario}),$('p',{textContent:'Your criteria: '+v.criteria}),$('p',{textContent:'Learner sharing: '+v.sharing}),$('p',{className:'muted',textContent:'Signals are heuristic text matches, not an evaluation of your custom criteria. Compare independent exercises separately from the coached revision. Different scenarios vary in difficulty; no result proves improvement.'}),$('button',{textContent:'Refresh',onclick:()=>coach(id)})),...(items.length?items:[card($('p',{textContent:v.sharing==='none'?'The learner has not shared results.':'No shared answers yet.'}))]))}
+(q.get('learner')?learner(q.get('learner')):q.get('coach')?coach(q.get('coach')):home()).catch(e=>set(card($('p',{className:'error',textContent:e.message}))));
 </script></body></html>

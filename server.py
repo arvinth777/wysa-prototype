@@ -1,124 +1,139 @@
-"""Mirror: coaching where A and B never talk. Run: python3 server.py  (http://localhost:8765)"""
+"""Mirror: asynchronous coaching prototype. Run: python3 server.py"""
 import json, os, secrets, sqlite3, urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import scorer
 
-DATABASE_URL = os.environ.get("DATABASE_URL")
+DATABASE_URL = os.environ.get('DATABASE_URL')
 if DATABASE_URL:
     import psycopg
-    class Database:
-        def execute(self, query, params=()):
-            with psycopg.connect(DATABASE_URL, autocommit=True) as conn:
-                with conn.cursor() as cursor:
-                    cursor.execute(query.replace("?", "%s").replace("order by rowid", "order by seq"), params)
-                    if cursor.description:
-                        return Result(cursor.fetchall())
-                    return Result([])
-        def commit(self): pass
-    class Result:
-        def __init__(self, rows): self.rows = rows
-        def fetchone(self): return self.rows[0] if self.rows else None
-        def fetchall(self): return self.rows
-    DB = Database()
-    DB.execute("create table if not exists pairing(id text primary key, learner_id text unique, skill text, nudge text, intent text, stage integer default 0)")
-    DB.execute("create table if not exists attempt(pairing text, stage text, scenario text, answer text, total integer, detail text, seq bigint generated always as identity)")
-else:
-    DB = sqlite3.connect(os.environ.get("MIRROR_DB", ":memory:"), check_same_thread=False)
-    DB.executescript("""
-    create table if not exists pairing(id text primary key, learner_id text unique, skill text, nudge text, intent text, stage int default 0);
-    create table if not exists attempt(pairing text, stage text, scenario text, answer text, total int, detail text);
-    """)
-STATIC = os.path.join(os.path.dirname(__file__), "static")
 
+def db(query, args=(), fetch=False):
+    if DATABASE_URL:
+        with psycopg.connect(DATABASE_URL) as c:
+            with c.cursor() as cur:
+                cur.execute(query.replace('?', '%s'), args)
+                result = cur.fetchall() if fetch else cur.rowcount
+            return result
+    cur = local_db.execute(query, args)
+    result = cur.fetchall() if fetch else cur.rowcount
+    local_db.commit()
+    return result
 
-def learner_view(pid):
-    row = DB.execute("select skill,nudge,stage from pairing where learner_id=?", (pid,)).fetchone()
-    if not row:
-        return None
-    skill, nudge, stage = row
-    done = stage >= len(scorer.STAGES)
-    out = {"skill": scorer.SKILLS[skill]["label"], "done": done, "attempts_done": stage}
-    if not done:
-        name = scorer.STAGES[stage]
-        out.update(stage=name, scenario=scorer.SCENARIOS[skill][stage], prompts=scorer.prompts_for(skill, nudge, name))
+if not DATABASE_URL:
+    local_db = sqlite3.connect(os.environ.get('MIRROR_DB', ':memory:'), check_same_thread=False)
+db('CREATE TABLE IF NOT EXISTS mirror_sessions (coach_key TEXT PRIMARY KEY, learner_key TEXT UNIQUE NOT NULL, payload TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0)')
+STATIC = os.path.join(os.path.dirname(__file__), 'static')
+STEPS = ['baseline', 'practice', 'transfer1', 'transfer2']
+
+def load(key, coach=False):
+    rows = db('SELECT coach_key, payload, revision FROM mirror_sessions WHERE ' + ('coach_key' if coach else 'learner_key') + ' = ?', (key,), True)
+    return (rows[0][0], json.loads(rows[0][1]), rows[0][2]) if rows else None
+
+def save(coach_key, state, revision):
+    return db('UPDATE mirror_sessions SET payload=?, revision=revision+1 WHERE coach_key=? AND revision=?', (json.dumps(state), coach_key, revision)) == 1
+
+def valid_text(x, maximum=1000):
+    return isinstance(x, str) and 0 < len(x.strip()) <= maximum
+
+def score(skill, answer):
+    # Heuristic signals only; the coach's free-text rubric is not automatically evaluated.
+    return scorer.score(skill, answer)
+
+def view_learner(state):
+    step = state['step']
+    out = {'skill': scorer.SKILLS[state['skill']]['label'], 'step': step,
+           'done': step == 'done', 'history': state['responses'],
+           'sharing': state['sharing'], 'draft': state.get('draft', '')}
+    if step != 'done':
+        base = 'practice' if step == 'revise' else step
+        reflection = None
+        if step == 'revise':
+            result = score(state['skill'], state['draft'])
+            missing = next((x['criterion'] for x in result['criteria'] if not x['met']), None)
+            questions = {'Cites evidence':'What specific evidence supports your position?', 'Names an assumption':'What are you assuming, and how could you check it?', 'Says what would change their mind':'What result would change your conclusion?', 'Takes a position':'What position would you take, and why?', 'Raises a counter-argument':'What is the strongest argument against your position?', 'Answers the objection':'How would you respond to the strongest objection?', 'Gives a confidence level':'How confident are you, and why?', 'Names what is unknown':'What key information is still unknown?', 'Proposes a cheap check':'What is one quick check to reduce uncertainty?'}
+            reflection = questions.get(missing, scorer.NUDGES[state['nudge']])
+        out.update(scenario=state['scenarios'][base], criteria=state['criteria'], reflection=reflection)
     return out
 
-
-def submit(pid, answer):
-    row = DB.execute("select id,skill,stage from pairing where learner_id=?", (pid,)).fetchone()
-    if not row or row[2] >= len(scorer.STAGES):
-        return None
-    coach_id, skill, stage = row
-    if not isinstance(answer, str) or not answer.strip() or len(answer) > 5000:
-        return {"error": "Please enter an answer of up to 5,000 characters."}
-    result = scorer.score(skill, answer)
-    DB.execute("insert into attempt(pairing,stage,scenario,answer,total,detail) values (?,?,?,?,?,?)", (coach_id, scorer.STAGES[stage], scorer.SCENARIOS[skill][stage],
-                                                           answer, result["total"], json.dumps(result["criteria"])))
-    DB.execute("update pairing set stage=stage+1 where id=?", (coach_id,))
-    DB.commit()
-    return {"score": result["total"], "out_of": 3, "feedback": result["feedback"], **learner_view(pid)}
-
-
-def coach_view(pid):
-    row = DB.execute("select skill,nudge,stage,intent from pairing where id=?", (pid,)).fetchone()
-    if not row:
-        return None
-    skill, nudge, stage, intent = row
-    rows = DB.execute("select stage,total,answer,detail from attempt where pairing=? order by rowid", (pid,)).fetchall()
-    attempts = [{"stage": s, "score": t, "excerpt": a[:140], "criteria": json.loads(d)} for s, t, a, d in rows]
-    totals = {a["stage"]: a["score"] for a in attempts}
-    verdict = "waiting for the learner"
-    if "transfer" in totals:
-        verdict = ("more signals detected on the transfer task" if scorer.improved(totals["baseline"], totals["transfer"])
-                   else "no clear increase in signals on the transfer task")
-    elif attempts:
-        verdict = "in progress"
-    return {"skill": scorer.SKILLS[skill]["label"], "nudge": scorer.NUDGES[nudge], "attempts": attempts,
-            "intent": intent, "verdict": verdict, "note": "Heuristic scoring of reasoning signals; treat as a prompt for review, not a grade."}
-
+def view_coach(state):
+    shared = []
+    if state['sharing'] != 'none':
+        for r in state['responses']:
+            item = {'step': r['step'], 'signals': r['signals'], 'review': state['reviews'].get(r['step'])}
+            if state['sharing'] == 'excerpts':
+                item['excerpt'] = r['answer'][:200]
+                if r.get('draft'): item['draft_excerpt'] = r['draft'][:200]
+            shared.append(item)
+    return {'skill': scorer.SKILLS[state['skill']]['label'], 'intent': state['intent'],
+            'criteria': state['criteria'], 'scenario': state['scenarios']['practice'],
+            'sharing': state['sharing'], 'responses': shared, 'step': state['step'],
+            'nudge': scorer.NUDGES[state['nudge']]}
 
 class H(BaseHTTPRequestHandler):
     def _json(self, obj, code=200):
-        if obj is None:
-            obj, code = {"error": "not found"}, 404
-        body = json.dumps(obj).encode()
-        self.send_response(code); self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
-
+        if obj is None: obj, code = {'error':'Not found'}, 404
+        b = json.dumps(obj).encode(); self.send_response(code)
+        self.send_header('Content-Type', 'application/json'); self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Length', str(len(b))); self.end_headers(); self.wfile.write(b)
     def do_GET(self):
         p = urllib.parse.urlparse(self.path).path
-        if p == "/api/options":
-            return self._json({"skills": {k: v["label"] for k, v in scorer.SKILLS.items()}, "nudges": scorer.NUDGES})
-        if p.startswith("/api/coach/"):
-            return self._json(coach_view(p.rsplit("/", 1)[1]))
-        if p.startswith("/api/learner/"):
-            return self._json(learner_view(p.rsplit("/", 1)[1]))
-        with open(os.path.join(STATIC, "index.html"), "rb") as f:
-            body = f.read()
-        self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
-
+        if p == '/api/options': return self._json({'skills': {k:v['label'] for k,v in scorer.SKILLS.items()}, 'nudges':scorer.NUDGES, 'examples':scorer.SCENARIOS})
+        if p.startswith('/api/coach/'):
+            r=load(p.rsplit('/',1)[1], True); return self._json(view_coach(r[1]) if r else None)
+        if p.startswith('/api/learner/'):
+            r=load(p.rsplit('/',1)[1]); return self._json(view_learner(r[1]) if r else None)
+        with open(os.path.join(STATIC,'index.html'),'rb') as f: b=f.read()
+        self.send_response(200); self.send_header('Content-Type','text/html; charset=utf-8'); self.send_header('Content-Length',str(len(b))); self.end_headers(); self.wfile.write(b)
     def do_POST(self):
-        p = urllib.parse.urlparse(self.path).path
-        data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")
-        if p == "/api/pairings":
-            if data.get("skill") not in scorer.SKILLS or data.get("nudge") not in scorer.NUDGES:
-                return self._json({"error": "bad skill or nudge"}, 400)
-            coach_id, learner_id = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
-            intent = data.get("intent", "")
-            if not isinstance(intent, str) or len(intent) > 500:
-                return self._json({"error": "Intent must be under 500 characters."}, 400)
-            DB.execute("insert into pairing(id,learner_id,skill,nudge,intent) values (?,?,?,?,?)", (coach_id, learner_id, data["skill"], data["nudge"], intent)); DB.commit()
-            return self._json({"coach_url": f"/?coach={coach_id}", "learner_url": f"/?learner={learner_id}"})
-        if p.startswith("/api/learner/") and p.endswith("/answer"):
-            return self._json(submit(p.split("/")[3], data.get("answer", "")))
-        self._json(None)
+        p=urllib.parse.urlparse(self.path).path
+        try:
+            length=int(self.headers.get('Content-Length','0'))
+            if length > 20000: return self._json({'error':'Request is too large.'},413)
+            data=json.loads(self.rfile.read(length) or b'{}')
+            if not isinstance(data,dict): raise ValueError()
+        except (ValueError, json.JSONDecodeError): return self._json({'error':'Invalid request.'},400)
+        if p == '/api/pairings':
+            skill,nudge=data.get('skill'),data.get('nudge')
+            intent,criteria,scenario=(data.get(k,'').strip() if isinstance(data.get(k,''),str) else '' for k in ('intent','criteria','scenario'))
+            if skill not in scorer.SKILLS or nudge not in scorer.NUDGES or not all(valid_text(x) for x in (intent,criteria,scenario)):
+                return self._json({'error':'Choose a skill and prompt, and enter your goal, criteria and practice scenario.'},400)
+            c,l=secrets.token_urlsafe(24),secrets.token_urlsafe(24); examples=scorer.SCENARIOS[skill]
+            state={'skill':skill,'nudge':nudge,'intent':intent,'criteria':criteria,'scenarios':{'baseline':examples[0], 'practice':scenario, 'transfer1':examples[1], 'transfer2':examples[2]}, 'step':'baseline','draft':'','sharing':'none','responses':[],'reviews':{}}
+            db('INSERT INTO mirror_sessions (coach_key,learner_key,payload) VALUES (?,?,?)',(c,l,json.dumps(state)))
+            return self._json({'coach_url':'/?coach='+c,'learner_url':'/?learner='+l})
+        parts=p.strip('/').split('/')
+        if len(parts)==4 and parts[:2]==['api','learner']:
+            found=load(parts[2]); action=parts[3]
+            if not found: return self._json(None)
+            c,s,rev=found
+            if action=='sharing':
+                if data.get('sharing') not in ('none','signals','excerpts'): return self._json({'error':'Invalid sharing choice.'},400)
+                s['sharing']=data['sharing']
+            elif action=='answer':
+                answer=data.get('answer','')
+                if not valid_text(answer,5000): return self._json({'error':'Enter an answer of up to 5,000 characters.'},400)
+                if s['step']=='done': return self._json({'error':'All exercises are complete.'},400)
+                if s['step']=='practice': s['draft']=answer.strip(); s['step']='revise'
+                else:
+                    step=s['step']; result=score(s['skill'],answer)
+                    s['responses'].append({'step':step,'answer':answer.strip(),'draft':s['draft'] if step=='revise' else '', 'signals':result['criteria']})
+                    s['draft']=''; s['step']={'baseline':'practice','revise':'transfer1','transfer1':'transfer2','transfer2':'done'}[step]
+            else: return self._json(None)
+            if not save(c,s,rev): return self._json({'error':'This path changed in another tab. Refresh and try again.'},409)
+            return self._json(view_learner(s))
+        if len(parts)==4 and parts[:2]==['api','coach'] and parts[3]=='review':
+            found=load(parts[2],True)
+            if not found:return self._json(None)
+            c,s,rev=found; step=data.get('step'); decision=data.get('decision'); note=data.get('note','')
+            allowed={r['step'] for r in s['responses']} if s['sharing']!='none' else set()
+            if step not in allowed or decision not in ('agree','disagree','uncertain') or not isinstance(note,str) or len(note)>1000:
+                return self._json({'error':'Invalid review.'},400)
+            s['reviews'][step]={'decision':decision,'note':note.strip()}
+            if not save(c,s,rev): return self._json({'error':'This path changed in another tab. Refresh and try again.'},409)
+            return self._json(view_coach(s))
+        return self._json(None)
+    def log_message(self,*a): pass
 
-    def log_message(self, *a):
-        pass
-
-
-if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 8765))
-    print(f"Mirror on http://localhost:{port}")
-    HTTPServer(("127.0.0.1", port), H).serve_forever()
+if __name__=='__main__':
+    port=int(os.environ.get('PORT',8765)); print(f'Mirror on http://localhost:{port}')
+    HTTPServer(('127.0.0.1',port),H).serve_forever()
