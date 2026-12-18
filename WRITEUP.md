@@ -10,4 +10,4 @@
 
 **Assumptions and next steps.** The two people agree to use a shared exercise and have a way to exchange a link outside the product; no direct messaging is built into Mirror. The demo has no accounts, link revocation, retention policy or identity verification, so it should not be used for sensitive personal information. Next I would add consent and access controls, a coach-confirmed interpretation of free-text intent, and compare any model-based evaluator against a human-labelled rubric. I would also test transfer on more carefully matched scenarios.
 
-**AI use.** AI coding tools helped draft and revise the prototype. The code is available for inspection and includes automated checks. Review the implementation and this description before submitting and describe your own design choices, checks and revisions accurately in the application.
+**AI use.** AI coding tools helped draft and revise the prototype. The code is available for inspection and includes automated checks of the scoring and coaching flow.
