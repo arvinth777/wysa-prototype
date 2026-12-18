@@ -3,16 +3,36 @@ import json, os, secrets, sqlite3, urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import scorer
 
-DB = sqlite3.connect(os.environ.get("MIRROR_DB", ":memory:"), check_same_thread=False)
-DB.executescript("""
-create table if not exists pairing(id text primary key, skill text, nudge text, stage int default 0);
-create table if not exists attempt(pairing text, stage text, scenario text, answer text, total int, detail text);
-""")
+DATABASE_URL = os.environ.get("DATABASE_URL")
+if DATABASE_URL:
+    import psycopg
+    class Database:
+        def execute(self, query, params=()):
+            with psycopg.connect(DATABASE_URL, autocommit=True) as conn:
+                with conn.cursor() as cursor:
+                    cursor.execute(query.replace("?", "%s").replace("order by rowid", "order by seq"), params)
+                    if cursor.description:
+                        return Result(cursor.fetchall())
+                    return Result([])
+        def commit(self): pass
+    class Result:
+        def __init__(self, rows): self.rows = rows
+        def fetchone(self): return self.rows[0] if self.rows else None
+        def fetchall(self): return self.rows
+    DB = Database()
+    DB.execute("create table if not exists pairing(id text primary key, learner_id text unique, skill text, nudge text, intent text, stage integer default 0)")
+    DB.execute("create table if not exists attempt(pairing text, stage text, scenario text, answer text, total integer, detail text, seq bigint generated always as identity)")
+else:
+    DB = sqlite3.connect(os.environ.get("MIRROR_DB", ":memory:"), check_same_thread=False)
+    DB.executescript("""
+    create table if not exists pairing(id text primary key, learner_id text unique, skill text, nudge text, intent text, stage int default 0);
+    create table if not exists attempt(pairing text, stage text, scenario text, answer text, total int, detail text);
+    """)
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
 
 def learner_view(pid):
-    row = DB.execute("select skill,nudge,stage from pairing where id=?", (pid,)).fetchone()
+    row = DB.execute("select skill,nudge,stage from pairing where learner_id=?", (pid,)).fetchone()
     if not row:
         return None
     skill, nudge, stage = row
@@ -25,34 +45,36 @@ def learner_view(pid):
 
 
 def submit(pid, answer):
-    row = DB.execute("select skill,stage from pairing where id=?", (pid,)).fetchone()
-    if not row or row[1] >= len(scorer.STAGES):
+    row = DB.execute("select id,skill,stage from pairing where learner_id=?", (pid,)).fetchone()
+    if not row or row[2] >= len(scorer.STAGES):
         return None
-    skill, stage = row
+    coach_id, skill, stage = row
+    if not isinstance(answer, str) or not answer.strip() or len(answer) > 5000:
+        return {"error": "Please enter an answer of up to 5,000 characters."}
     result = scorer.score(skill, answer)
-    DB.execute("insert into attempt values (?,?,?,?,?,?)", (pid, scorer.STAGES[stage], scorer.SCENARIOS[skill][stage],
+    DB.execute("insert into attempt(pairing,stage,scenario,answer,total,detail) values (?,?,?,?,?,?)", (coach_id, scorer.STAGES[stage], scorer.SCENARIOS[skill][stage],
                                                            answer, result["total"], json.dumps(result["criteria"])))
-    DB.execute("update pairing set stage=stage+1 where id=?", (pid,))
+    DB.execute("update pairing set stage=stage+1 where id=?", (coach_id,))
     DB.commit()
     return {"score": result["total"], "out_of": 3, "feedback": result["feedback"], **learner_view(pid)}
 
 
 def coach_view(pid):
-    row = DB.execute("select skill,nudge,stage from pairing where id=?", (pid,)).fetchone()
+    row = DB.execute("select skill,nudge,stage,intent from pairing where id=?", (pid,)).fetchone()
     if not row:
         return None
-    skill, nudge, stage = row
+    skill, nudge, stage, intent = row
     rows = DB.execute("select stage,total,answer,detail from attempt where pairing=? order by rowid", (pid,)).fetchall()
     attempts = [{"stage": s, "score": t, "excerpt": a[:140], "criteria": json.loads(d)} for s, t, a, d in rows]
     totals = {a["stage"]: a["score"] for a in attempts}
     verdict = "waiting for the learner"
     if "transfer" in totals:
-        verdict = ("improved on the hint-free task" if scorer.improved(totals["baseline"], totals["transfer"])
-                   else "no clear improvement on the hint-free task")
+        verdict = ("more signals detected on the transfer task" if scorer.improved(totals["baseline"], totals["transfer"])
+                   else "no clear increase in signals on the transfer task")
     elif attempts:
         verdict = "in progress"
     return {"skill": scorer.SKILLS[skill]["label"], "nudge": scorer.NUDGES[nudge], "attempts": attempts,
-            "verdict": verdict, "note": "Heuristic scoring of reasoning signals; treat as a prompt for review, not a grade."}
+            "intent": intent, "verdict": verdict, "note": "Heuristic scoring of reasoning signals; treat as a prompt for review, not a grade."}
 
 
 class H(BaseHTTPRequestHandler):
@@ -82,9 +104,12 @@ class H(BaseHTTPRequestHandler):
         if p == "/api/pairings":
             if data.get("skill") not in scorer.SKILLS or data.get("nudge") not in scorer.NUDGES:
                 return self._json({"error": "bad skill or nudge"}, 400)
-            pid = secrets.token_urlsafe(6)
-            DB.execute("insert into pairing(id,skill,nudge) values (?,?,?)", (pid, data["skill"], data["nudge"])); DB.commit()
-            return self._json({"id": pid, "coach_url": f"/?coach={pid}", "learner_url": f"/?learner={pid}"})
+            coach_id, learner_id = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
+            intent = data.get("intent", "")
+            if not isinstance(intent, str) or len(intent) > 500:
+                return self._json({"error": "Intent must be under 500 characters."}, 400)
+            DB.execute("insert into pairing(id,learner_id,skill,nudge,intent) values (?,?,?,?,?)", (coach_id, learner_id, data["skill"], data["nudge"], intent)); DB.commit()
+            return self._json({"coach_url": f"/?coach={coach_id}", "learner_url": f"/?learner={learner_id}"})
         if p.startswith("/api/learner/") and p.endswith("/answer"):
             return self._json(submit(p.split("/")[3], data.get("answer", "")))
         self._json(None)

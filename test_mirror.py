@@ -14,7 +14,8 @@ class T(unittest.TestCase):
 
     def test_transfer_has_no_hints(self):
         self.assertEqual(len(scorer.prompts_for("evidence", "name_assumption", "transfer")), 1)
-        self.assertEqual(len(scorer.prompts_for("evidence", "name_assumption", "baseline")), 3)
+        self.assertEqual(len(scorer.prompts_for("evidence", "name_assumption", "baseline")), 1)
+        self.assertEqual(len(scorer.prompts_for("evidence", "name_assumption", "practice")), 3)
 
     def test_improvement_needs_transfer_gain(self):
         self.assertTrue(scorer.improved(0, 2))

@@ -74,7 +74,7 @@ STAGES = ["baseline", "practice", "transfer"]
 def prompts_for(skill, nudge, stage):
     """Questions the learner sees. The coach's raw intent never reaches the learner."""
     qs = ["What is your answer and why?"]
-    if stage != "transfer":  # transfer is hint-free on purpose
+    if stage == "practice":  # baseline and transfer are both unaided
         qs.append(NUDGES.get(nudge, NUDGES["name_assumption"]))
         qs.append("What would you check next?")
     return qs

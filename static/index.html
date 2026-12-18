@@ -24,27 +24,32 @@ async function home(){
   const skill=$('select'), nudge=$('select');
   Object.entries(o.skills).forEach(([k,v])=>skill.append($('option',{value:k,textContent:v})));
   Object.entries(o.nudges).forEach(([k,v])=>nudge.append($('option',{value:k,textContent:v})));
-  const out=$('div'), go=$('button',{textContent:'Create a coaching path'});
-  go.onclick=async()=>{const r=await api('/api/pairings',{skill:skill.value,nudge:nudge.value});
+  const intent=$('textarea',{placeholder:'Optional: describe the thinking habit you want to support. This note stays in the coach view.',maxLength:500});
+  const preview=$('div',{className:'card'}), out=$('div'), go=$('button',{textContent:'Create a coaching path'});
+  const updatePreview=()=>preview.textContent='Practice preview: '+nudge.options[nudge.selectedIndex].textContent+' The learner will first complete an unprompted baseline, then practise with this prompt, then try a new scenario without a hint.';
+  nudge.onchange=updatePreview; updatePreview();
+  go.onclick=async()=>{const r=await api('/api/pairings',{skill:skill.value,nudge:nudge.value,intent:intent.value});
     out.replaceChildren($('p',{},'Share this with the learner (B): ',$('code',{textContent:location.origin+r.learner_url})),
       $('p',{},'Your own dashboard (A): ',$('a',{href:r.coach_url,textContent:location.origin+r.coach_url})))};
   set($('div',{className:'card'},$('h3',{textContent:'You are the coach (A)'}),
     $('label',{textContent:'Thinking skill to sharpen'}),skill,
-    $('label',{textContent:'Nudge to give the learner (you pick from a fixed set, the layer words it)'}),nudge,go,out));
+    $('label',{textContent:'Your private coaching intent (optional)'}),intent,
+    $('p',{textContent:'Your note is for your reference only. Select the skill and practice prompt below to translate your intent; the note is not analyzed or sent to the learner.'}),
+    $('label',{textContent:'Choose a practice prompt'}),nudge,preview,go,out));
 }
 
 async function learner(id){
   const v=await api('/api/learner/'+id);
   if(v.error) return set($('p',{textContent:'Path not found.'}));
   if(v.done) return set($('div',{className:'card'},$('h3',{textContent:'All three rounds done'}),$('p',{textContent:'Your coach will see how your reasoning changed. Nothing was said directly to them.'})));
-  const ta=$('textarea',{placeholder:'Write your reasoning in a few sentences.'}), res=$('div');
+  const ta=$('textarea',{placeholder:'Write your reasoning in a few sentences.',maxLength:5000}), res=$('div');
   const btn=$('button',{textContent:'Submit answer'});
-  btn.onclick=async()=>{btn.disabled=true;const r=await api(`/api/learner/${id}/answer`,{answer:ta.value});
+  btn.onclick=async()=>{if(!ta.value.trim()){res.textContent='Please enter an answer first.';return}btn.disabled=true;const r=await api(`/api/learner/${id}/answer`,{answer:ta.value});
     res.replaceChildren($('p',{},'Score: ',$('b',{textContent:`${r.score}/${r.out_of}`})),
       ...(r.feedback.length?[$('p',{textContent:'To try next time:'}),$('ul',{},r.feedback.map(f=>$('li',{textContent:f})))]:[$('p',{className:'ok',textContent:'All signals present.'})]),
       $('button',{textContent:r.done?'Finish':'Next round',onclick:()=>learner(id)}))};
   set($('div',{className:'card'},$('span',{className:'tag',textContent:v.skill}),$('span',{className:'tag',textContent:`Round ${v.attempts_done+1} of 3 (${v.stage})`}),
-    $('p',{textContent:v.scenario}),$('ol',{},v.prompts.map(p=>$('li',{textContent:p}))),ta,btn,res));
+    $('p',{textContent:v.scenario}),$('p',{textContent:'Your coach can see your scores, criteria and a short excerpt of each answer. Anyone with your learner link can submit answers; only share it with someone you trust. Avoid sensitive information.'}),$('ol',{},v.prompts.map(p=>$('li',{textContent:p}))),ta,btn,res));
 }
 
 async function coach(id){
@@ -53,7 +58,7 @@ async function coach(id){
   const dots=['baseline','practice','transfer'].map(s=>{const a=v.attempts.find(x=>x.stage===s);return $('div',{},$('small',{textContent:s+(a?` — ${a.score}/3`:' — not yet')}),
     $('div',{className:'bar'},[1,2,3].map(i=>$('div',{className:'dot'+(a&&a.score>=i?' on':'')}))),
     a?$('div',{},a.criteria.map(c=>$('div',{className:c.met?'ok':'miss',textContent:(c.met?'✓ ':'✗ ')+c.criterion})),$('small',{textContent:'Excerpt: '+a.excerpt})):'')});
-  set($('div',{className:'card'},$('span',{className:'tag',textContent:v.skill}),$('p',{},'Nudge sent: ',$('i',{textContent:v.nudge})),dots,
+  set($('div',{className:'card'},$('span',{className:'tag',textContent:v.skill}),$('p',{textContent:'Private coaching intent: '+(v.intent || 'Not provided')}),$('p',{},'Practice prompt: ',$('i',{textContent:v.nudge})),dots,
     $('h3',{textContent:'Verdict: '+v.verdict}),$('small',{textContent:v.note}),
     $('p',{},$('button',{textContent:'Refresh',onclick:()=>coach(id)}))));
 }
