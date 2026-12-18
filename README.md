@@ -34,7 +34,7 @@ There is **no chat** between the two people inside Mirror. They need another way
 ### 1. Create a path as the coach
 
 1. Open [Mirror](https://wysa-mirror.vercel.app/).
-2. Choose a thinking skill. Write a **private goal**, a practice scenario and the things a strong answer should consider.
+2. Select **Try a ready-made example** to explore immediately, or select **Create my own coaching path** and follow the three guided steps. Choose a thinking skill, write a **private goal**, a practice scenario and the things a strong answer should consider.
 3. Select a fallback reflection question and check the preview. The scenario and criteria appear during practice; the private goal stays on the coach dashboard.
 4. Select **Create coaching path**. Keep the coach dashboard link private and send the learner link to the person practising.
 
