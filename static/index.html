@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mirror: coaching without a conversation</title>
+<style>
+ body{font:16px/1.5 system-ui,sans-serif;max-width:680px;margin:2rem auto;padding:0 1rem;color:#1d2433}
+ h1{font-size:1.5rem;margin-bottom:.2rem} .sub{color:#5b6579;margin-top:0}
+ .card{border:1px solid #d9deea;border-radius:10px;padding:1rem 1.2rem;margin:1rem 0}
+ label{display:block;margin:.6rem 0 .2rem;font-weight:600} select,textarea,button{font:inherit;width:100%;padding:.5rem;border-radius:8px;border:1px solid #b9c1d3}
+ textarea{min-height:140px} button{background:#2b4bff;color:#fff;border:0;margin-top:.8rem;cursor:pointer} button:disabled{opacity:.5}
+ .tag{display:inline-block;background:#eef1fb;border-radius:6px;padding:.1rem .5rem;font-size:.85rem}
+ .ok{color:#0a7d3b}.miss{color:#a33}.bar{display:flex;gap:.4rem;margin:.4rem 0} .dot{flex:1;height:8px;border-radius:4px;background:#dfe4f1}.dot.on{background:#2b4bff}
+ code{background:#eef1fb;padding:.1rem .3rem;border-radius:4px;word-break:break-all}
+</style></head><body>
+<h1>Mirror</h1><p class="sub">A coaches B. They never talk. The layer between them keeps A's intent intact.</p>
+<div id="app"></div>
+<script>
+const $=(t,props={},...kids)=>{const e=document.createElement(t);Object.assign(e,props);kids.flat().forEach(k=>e.append(k));return e};
+const api=(p,body)=>fetch(p,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{}).then(r=>r.json());
+const app=document.getElementById('app'), q=new URLSearchParams(location.search);
+const set=(...n)=>{app.replaceChildren(...n)};
+
+async function home(){
+  const o=await api('/api/options');
+  const skill=$('select'), nudge=$('select');
+  Object.entries(o.skills).forEach(([k,v])=>skill.append($('option',{value:k,textContent:v})));
+  Object.entries(o.nudges).forEach(([k,v])=>nudge.append($('option',{value:k,textContent:v})));
+  const out=$('div'), go=$('button',{textContent:'Create a coaching path'});
+  go.onclick=async()=>{const r=await api('/api/pairings',{skill:skill.value,nudge:nudge.value});
+    out.replaceChildren($('p',{},'Share this with the learner (B): ',$('code',{textContent:location.origin+r.learner_url})),
+      $('p',{},'Your own dashboard (A): ',$('a',{href:r.coach_url,textContent:location.origin+r.coach_url})))};
+  set($('div',{className:'card'},$('h3',{textContent:'You are the coach (A)'}),
+    $('label',{textContent:'Thinking skill to sharpen'}),skill,
+    $('label',{textContent:'Nudge to give the learner (you pick from a fixed set, the layer words it)'}),nudge,go,out));
+}
+
+async function learner(id){
+  const v=await api('/api/learner/'+id);
+  if(v.error) return set($('p',{textContent:'Path not found.'}));
+  if(v.done) return set($('div',{className:'card'},$('h3',{textContent:'All three rounds done'}),$('p',{textContent:'Your coach will see how your reasoning changed. Nothing was said directly to them.'})));
+  const ta=$('textarea',{placeholder:'Write your reasoning in a few sentences.'}), res=$('div');
+  const btn=$('button',{textContent:'Submit answer'});
+  btn.onclick=async()=>{btn.disabled=true;const r=await api(`/api/learner/${id}/answer`,{answer:ta.value});
+    res.replaceChildren($('p',{},'Score: ',$('b',{textContent:`${r.score}/${r.out_of}`})),
+      ...(r.feedback.length?[$('p',{textContent:'To try next time:'}),$('ul',{},r.feedback.map(f=>$('li',{textContent:f})))]:[$('p',{className:'ok',textContent:'All signals present.'})]),
+      $('button',{textContent:r.done?'Finish':'Next round',onclick:()=>learner(id)}))};
+  set($('div',{className:'card'},$('span',{className:'tag',textContent:v.skill}),$('span',{className:'tag',textContent:`Round ${v.attempts_done+1} of 3 (${v.stage})`}),
+    $('p',{textContent:v.scenario}),$('ol',{},v.prompts.map(p=>$('li',{textContent:p}))),ta,btn,res));
+}
+
+async function coach(id){
+  const v=await api('/api/coach/'+id);
+  if(v.error) return set($('p',{textContent:'Path not found.'}));
+  const dots=['baseline','practice','transfer'].map(s=>{const a=v.attempts.find(x=>x.stage===s);return $('div',{},$('small',{textContent:s+(a?` — ${a.score}/3`:' — not yet')}),
+    $('div',{className:'bar'},[1,2,3].map(i=>$('div',{className:'dot'+(a&&a.score>=i?' on':'')}))),
+    a?$('div',{},a.criteria.map(c=>$('div',{className:c.met?'ok':'miss',textContent:(c.met?'✓ ':'✗ ')+c.criterion})),$('small',{textContent:'Excerpt: '+a.excerpt})):'')});
+  set($('div',{className:'card'},$('span',{className:'tag',textContent:v.skill}),$('p',{},'Nudge sent: ',$('i',{textContent:v.nudge})),dots,
+    $('h3',{textContent:'Verdict: '+v.verdict}),$('small',{textContent:v.note}),
+    $('p',{},$('button',{textContent:'Refresh',onclick:()=>coach(id)}))));
+}
+q.get('learner')?learner(q.get('learner')):q.get('coach')?coach(q.get('coach')):home();
+</script></body></html>
